@@ -1,0 +1,63 @@
+name: ShadeZEC CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - run: forge test --root contracts
+
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Elan and check the Lean proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          proof=formal/ShadeZECProof.lean
+          if [[ -f formal/lean-toolchain || -f formal/lakefile.lean || -f formal/lakefile.toml ]]; then
+            cd formal
+            proof=ShadeZECProof.lean
+          fi
+          if [[ ! -f lean-toolchain && ! -f ../lean-toolchain ]]; then
+            elan default leanprover/lean4:v4.30.0
+          fi
+          if [[ -f lakefile.lean || -f lakefile.toml ]]; then
+            lake build
+            lake env lean -DwarningAsError=true "$proof"
+          else
+            lean -DwarningAsError=true "$proof"
+          fi
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

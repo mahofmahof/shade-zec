@@ -1,0 +1,24 @@
+# Frontend and local secrets
+node_modules/
+app/dist/
+app/.vite/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+*.local
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# Lean and editors
+.lake/
+*.olean
+*.ilean
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
