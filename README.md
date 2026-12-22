@@ -1,8 +1,8 @@
 # ShadeZEC v2
 
-**A wallet-free private-liquidity simulator and live BNB Smart Chain Testnet vault console.** Built for the BNB Chain Privacy Hackathon, Shielded Labs × NoirWallet track: *Bringing ZEC to BNB Chain*.
+**A private-liquidity simulator, BNB Smart Chain Testnet vault console, and independent NoirWallet payment demo.** Built for the BNB Chain Privacy Hackathon, Shielded Labs × NoirWallet track: *Bringing ZEC to BNB Chain*.
 
-Moving value out of shielded Zcash onto a public chain requires coordinating two settlement legs without disclosing the full payment intent. ShadeZEC demonstrates an architecture where the BNB vault holds native escrow behind a SHA-256 hashlock, a solver can put collateral at risk, and an auditor can verify a deliberately disclosed receipt against an opaque public commitment. The vault executes the BNB leg only. **This is a testnet prototype, not a deployed two-chain bridge.**
+Moving value out of shielded Zcash onto a public chain requires coordinating two settlement legs without disclosing the full payment intent. ShadeZEC demonstrates an architecture where the BNB vault holds native escrow behind a SHA-256 hashlock, a solver can put collateral at risk, and an auditor can verify a deliberately disclosed receipt against an opaque public commitment. The vault executes the BNB leg only. **The BSC vault is a testnet prototype, not a deployed two-chain bridge. The optional NoirWallet extension path can spend real ZEC on mainnet.**
 
 ## Run and judge locally
 
@@ -15,14 +15,30 @@ npm run dev
 Open `http://localhost:5173/shade-zec/`. Use HTTPS or localhost for browser Web Crypto. The app uses React 18, Vite 6, modular source files, local CSS, and one lightweight QR encoder. No wallet, accounts, extensions or external UI assets are needed in Sandbox mode. The Vite deployment base is `/shade-zec/`.
 
 1. **Swap → Run Happy Path** to open escrow, lock 10% solver collateral, commit a mock Zcash note, reveal a real SHA-256 preimage, pay the demo recipient and release collateral. An audit receipt is generated. Try Bad Preimage, Solver Timeout, and Nullifier Replay; they exercise mismatch, deadline/slashing, and replay rejection respectively. Use the manual controls for individual open, claim, advance, and refund steps. The clock advances on command and resets with the sandbox.
-2. **Inspector** compares public BSC fields against local, simulated NoirWallet data. Inspect the canonical ABI selectors and encoded calldata, test raw 32-byte preimages, or replay the two simulated block feeds. The ZIP-321 QR and URI use a published Orchard test-vector receiver; **do not fund it**.
+2. **Inspector** compares public BSC fields with the local escrow demo data and shows the separate NoirWallet RPC activity. Inspect the canonical ABI selectors and encoded calldata, test raw 32-byte preimages, or replay the two simulated block feeds. The ZIP-321 QR and URI use a published Orchard test-vector receiver; **do not fund it**.
 3. **Solvers** shows quotes, locks, settled volume and slashing. Register a demo solver, top up, and withdraw free collateral. Choose it from the quote selector, open an order, then try withdrawing the full deposit before and after relaying. In Live mode the registry covers known addresses (genesis, connected account, loaded orders and manual lookups), not a full historical index. The orderbook reads the latest 16 records plus loaded IDs.
 4. **Compliance** generates a JSON receipt from a locally prepared, claimed swap. Load it in the verifier and compare a successful verification with the tampered-amount scenario. Receipts can be copied or downloaded. Sandbox receipts belong to that sandbox session and cannot be verified after reset. For a live receipt, the verifier also calls `verifyAuditReceipt` on-chain.
 5. **Security** reads `nextSwapId`, `totalEscrowedBalance`, and `totalSolverBonds` directly from the testnet RPC and links to deployment evidence. Unavailable reads are marked, not replaced with simulated figures. The page also summarizes the Solidity tests and Lean model.
 
+## NoirWallet: Sandbox and Zcash mainnet
+
+- **Without the extension:** Click **Connect Noir Wallet**. The header shows **Sandbox Noir Adapter**. In **Swap → NoirWallet Shielded Payment**, keep the prefilled simulated recipient and amount, click **Sign Intent (Derived)**, then **Send Shielded ZEC via NoirWallet**. The official adapter calls an in-memory provider, which returns fake balances, signatures and txids. No browser wallet, chain, or funds are used.
+- **With the extension:** The header shows **NoirWallet Extension Detected** when `window.noirwallet.zcash` is available. Connect and approve account access. Enter a verified **mainnet** Unified or Sapling recipient and decimal ZEC amount (up to eight decimal places). Sign the intent, then explicitly confirm the transfer and review the address, shielded output and fees in NoirWallet before approving. **This requests a real mainnet transfer even if the BSC switch says Sandbox.** The demo QR address is not a payment destination. A rejected or failed extension request is never retried in Sandbox.
+- **What is recorded:** **Inspector → NoirWallet Adapter RPC Log** labels calls as Extension or Sandbox. It records request names, timing and status without raw payloads, and displays the latest derived signature and txid for each mode in memory only. A returned mainnet txid is not confirmation. Neither the signature nor the txid is written to BSC or associated on-chain with a BSC escrow. The intent and payment details are visible to the extension; derived signing does not guarantee anonymity.
+
+The lockfile resolves `@rhea-finance/zcash-wallet-adapter` to **0.2.13**. The app mounts `<WalletProvider adapters={adapters} autoConnect>` from `/react` with a memoized `NoirZcashWalletAdapter({ network: "mainnet" })` from `/noir-wallet`. The store allows silent reconnection to a previously authorized extension session (`zcash_getAccounts`); Sandbox sessions are not persisted.
+
+| App action | NoirWallet adapter / RPC |
+| --- | --- |
+| Connect | `connect()` → `zcash_requestAccounts`; the RPC returns `shielded` and `transparent`, which the adapter exposes as `shieldedAddress` and `transparentAddress`. |
+| Read balance | `getBalance()` → `zcash_getBalance`; displays `shielded` and `available` in ZEC when returned. |
+| Sign intent | `signMessage(intent, { signingMode: "derived" })` → `zcash_signMessage`; signature only, no transfer. |
+| Send | `signAndSendTransaction({ to, amount, memo, fundingSource: "shielded" })` → `zcash_sendTransaction`; the app checks the memo against **512 UTF-8 bytes** before sending. The wallet handles destination validation, authorization and broadcast. |
+| Disconnect | `disconnect()` clears the session through the adapter, which uses the provider disconnect hook or `zcash_disconnect`. |
+
 ## Live BSC Testnet (97)
 
-Click **Live BSC 97**. MetaMask will request account access and switch/add chain `0x61`. RPC reads do not require a connected wallet. To sign, use a funded testnet account and a **different BNB recipient address you control**. The UI never generates an arbitrary recipient for funded transactions. The ZEC amount, rate, memo, note and receipt token remain demonstrations even in Live mode. No action initiates a Zcash payment.
+Click **Live BSC 97**. MetaMask will request account access and switch/add chain `0x61`. RPC reads do not require a connected wallet. To sign, use a funded testnet account and a **different BNB recipient address you control**. The UI never generates an arbitrary recipient for funded transactions. The escrow quote, note and receipt token remain demonstrations even in Live BSC mode. BSC actions never initiate a Zcash payment; the separate NoirWallet payment panel can do so with the extension.
 
 The UI supports live `openSwap`, `claimSwap`, `refundSwap`, `registerSolver`, `topUpSolverBond` and `withdrawSolverBond`. The open flow reads the actual swap ID from the confirmed `SwapOpened` event. Keep the tab open if relying on local secrets: they are in memory and lost on reload. For an existing order, load its ID in **Solvers**, then use the Swap timeline’s manual bytes32 preimage and nullifier fields. Do not share an unrevealed preimage unless you intend the recipient to be paid; anyone can relay it before expiry. Anyone can also trigger an expired refund, but payment goes only to the stored maker.
 
@@ -43,6 +59,7 @@ The UI supports live `openSwap`, `claimSwap`, `refundSwap`, `registerSolver`, `t
 | Layer | Responsibility |
 | --- | --- |
 | `app/src/swap.js` | Integer quotes, Web Crypto SHA-256, domain-separated note and receipt commitments, ZIP-321 payload, ABI encoding, immutable sandbox transitions |
+| `app/src/noirAdapter.js` / `useNoirWallet.js` | Extension/Sandbox routing, wallet status, derived intent, shielded send validation and in-memory RPC activity |
 | `app/src/live.js` | Block-tagged testnet reads, vault tuple decoding, MetaMask chain switching/signing, receipt tracking |
 | `contracts/src/ShadeZECVault.sol` | Native tBNB escrow, optional solver bond, claim/refund deadline, exact nullifier replay registry |
 | `formal/ShadeZECProof.lean` | Abstract model of committed escrow and collateral transitions |
@@ -57,13 +74,13 @@ forge test --root contracts
 (cd formal && lean ShadeZECProof.lean)
 ```
 
-- **Node:** 16 passing tests, including six-argument ABI encoding, dynamic solver metadata, SHA-256 vectors, bond accounting, exact timelock boundary, replay and tamper detection, RPC decoding and a mocked wallet round trip.
+- **Node:** 21 passing tests, including vault ABI and settlement behavior, BSC RPC decoding and mocked wallet calls, plus the official Noir adapter with an injected mock provider and Sandbox. The Noir tests verify derived signing, shielded funding, exactly 512 UTF-8 memo bytes and oversized memo rejection. No funded extension transaction is needed for the tests.
 - **Foundry:** 29/29 passing, including 256 runs per fuzz test. Covers CEI, the custom reentrancy guard, payout rollback, solver slashing and multi-swap accounting.
 - **Lean 4.30.0:** 8/8 named properties checked, zero `sorry`: `atomic_exclusivity`, `timelock_refund_safety`, `preimage_hashlock_soundness`, `escrow_balance_conservation`, `nullifier_uniqueness`, `swap_terminal_stability`, `solver_bond_conservation`, `solver_slashing_safety`.
 
 ## Privacy and safety boundaries
 
-- **No production funds.** The contract cannot verify Zcash settlement and cannot guarantee atomic settlement across both chains by itself. A production coordinator would need a real Zcash wallet/settlement integration, aligned deadlines and confirmation policies. The Lean proofs cover the abstract model, not Solidity bytecode, SHA-256 security, or external chain behavior.
+- **No atomic cross-chain settlement.** The BSC vault cannot verify the separate Zcash transfer or enforce its confirmation. A production coordinator would need a protocol to link and verify both legs, aligned deadlines, and confirmation policies. The Lean proofs cover the abstract model, not Solidity bytecode, SHA-256 security, or external chain behavior.
 - **BSC is public.** The maker and recipient addresses, solver, tBNB value, deadlines and commitments are visible. Claim calldata reveals the preimage and nullifier. The nullifier registry blocks exact reuse, not forgery of an Orchard nullifier. The sandbox’s randomly generated recipient is an address-shaped placeholder with no spendable key; fresh addresses do not prevent graph-based correlation. Known quote terms can make the ZEC amount inferable.
 - **Disclosure is not attestation.** The receipt verifies that the disclosed fields match commitments supplied to the vault. It does not prove an Orchard payment, authenticate an identity, or carry a real NoirWallet viewing key. Share it only with the intended auditor.
 - **Solver consent is not enforced.** The vault lets any other maker assign an active solver with sufficient free bond. Require per-swap authorization before exposing collateral to untrusted makers. A recipient or maker that rejects native BNB can prevent its payout; the corresponding transaction rolls back.
