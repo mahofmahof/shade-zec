@@ -10,7 +10,9 @@ function is a parameter: no cryptographic property of it is assumed or proved.
 Claim/refund steps represent committed effects, after successful payment. A
 reverted transaction contributes no state changes (`stutter`). Callbacks,
 serialization, gas, and the external Zcash leg are not modeled. The balance
-invariant is for the recorded liability, not the vault's raw BNB balance.
+invariants concern recorded liabilities, not the vault's raw BNB balance.
+Registry activation, advertised fees, and statistics are abstracted away;
+the model covers the accounting of successful deposits, swaps and withdrawals.
 -/
 
 namespace ShadeZEC
@@ -24,13 +26,16 @@ inductive Status where
 
 structure Swap where
   maker : Address
-  counterparty : Address
+  stealthRecipient : Address
   amount : Nat
   hashlock : Word
   noteCommitment : Word
   timelock : BitVec 64
   status : Status
   claimedNullifier : Word
+  solver : Address
+  bondLock : Nat
+  auditCommitment : Word
 
 def Swap.openAmount (s : Swap) : Nat :=
   if s.status = .open then s.amount else 0
@@ -38,12 +43,47 @@ def Swap.openAmount (s : Swap) : Nat :=
 def openSum (swaps : List Swap) : Nat :=
   (swaps.map Swap.openAmount).sum
 
+def Swap.openLockFor (s : Swap) (solver : Address) : Nat :=
+  if s.status = .open ∧ s.solver = solver then s.bondLock else 0
+
+def lockSum (swaps : List Swap) (solver : Address) : Nat :=
+  (swaps.map (fun s => s.openLockFor solver)).sum
+
+structure Bonds where
+  total : Address → Nat
+  locked : Address → Nat
+  aggregate : Nat
+
+def Bonds.empty : Bonds := ⟨fun _ => 0, fun _ => 0, 0⟩
+
+private def adjust (f : Address → Nat) (solver : Address) (op : Nat → Nat) : Address → Nat :=
+  fun a => if a = solver then op (f a) else f a
+
+def Bonds.deposit (b : Bonds) (solver : Address) (amount : Nat) : Bonds :=
+  { b with total := adjust b.total solver (· + amount), aggregate := b.aggregate + amount }
+
+def Bonds.withdraw (b : Bonds) (solver : Address) (amount : Nat) : Bonds :=
+  { b with total := adjust b.total solver (· - amount), aggregate := b.aggregate - amount }
+
+def Bonds.lock (b : Bonds) (solver : Address) (amount : Nat) : Bonds :=
+  { b with locked := adjust b.locked solver (· + amount) }
+
+def Bonds.release (b : Bonds) (solver : Address) (amount : Nat) : Bonds :=
+  { b with locked := adjust b.locked solver (· - amount) }
+
+def Bonds.slash (b : Bonds) (solver : Address) (amount : Nat) : Bonds :=
+  (b.withdraw solver amount).release solver amount
+
+def requiredBond (solver : Address) (amount : Nat) : Nat :=
+  if solver = 0 then 0 else max 1 (amount / 10)
+
 structure State where
   swaps : List Swap
   escrow : Nat
   usedNullifiers : List Word
+  bonds : Bonds
 
-def initial : State := ⟨[], 0, []⟩
+def initial : State := ⟨[], 0, [], .empty⟩
 
 def State.swapAt (s : State) (id : Nat) : Option Swap := s.swaps[id]?
 
@@ -51,31 +91,44 @@ inductive Action where
   | open (id : Nat)
   | claim (id : Nat) (now : Nat) (preimage nullifier : Word)
   | refund (id : Nat) (now : Nat)
+  | deposit (solver : Address) (amount : Nat)
+  | withdraw (solver : Address) (amount : Nat)
   | stutter
 
 /-- Successful operations and effect-free reverts. The nullifier list models
 membership in the Solidity mapping, not a Zcash protocol validity check. -/
 inductive Step (hash : Word → Word) : State → Action → State → Prop where
-  | opened {xs used escrow now maker counterparty amount hashlock note deadline}
+  | opened {xs used escrow now maker stealthRecipient amount hashlock note deadline solver audit bonds}
       (positive : 0 < amount) (validHash : hashlock ≠ 0) (validNote : note ≠ 0)
-      (validTaker : counterparty ≠ 0) (distinct : counterparty ≠ maker)
-      (future : now < deadline.toNat) :
-      Step hash ⟨xs, escrow, used⟩ (.open xs.length)
-        ⟨xs ++ [⟨maker, counterparty, amount, hashlock, note, deadline, .open, 0⟩],
-          escrow + amount, used⟩
-  | claim {pre post swap escrow used now preimage nullifier}
+      (validRecipient : stealthRecipient ≠ 0) (distinct : stealthRecipient ≠ maker)
+      (future : now < deadline.toNat) (otherSolver : solver = 0 ∨ solver ≠ maker)
+      (free : requiredBond solver amount ≤ bonds.total solver - bonds.locked solver) :
+      Step hash ⟨xs, escrow, used, bonds⟩ (.open xs.length)
+        ⟨xs ++ [⟨maker, stealthRecipient, amount, hashlock, note, deadline, .open, 0,
+            solver, requiredBond solver amount, audit⟩],
+          escrow + amount, used, bonds.lock solver (requiredBond solver amount)⟩
+  | claim {pre post swap escrow used now preimage nullifier bonds}
       (isOpen : swap.status = .open) (unexpired : now < swap.timelock.toNat)
       (nonzero : nullifier ≠ 0) (fresh : nullifier ∉ used)
       (hashMatches : hash preimage = swap.hashlock) (funded : swap.amount ≤ escrow) :
-      Step hash ⟨pre ++ swap :: post, escrow, used⟩
+      Step hash ⟨pre ++ swap :: post, escrow, used, bonds⟩
         (.claim pre.length now preimage nullifier)
         ⟨pre ++ { swap with status := .claimed, claimedNullifier := nullifier } :: post,
-          escrow - swap.amount, nullifier :: used⟩
-  | refund {pre post swap escrow used now}
+          escrow - swap.amount, nullifier :: used, bonds.release swap.solver swap.bondLock⟩
+  | refund {pre post swap escrow used now bonds}
       (isOpen : swap.status = .open) (expired : swap.timelock.toNat ≤ now)
-      (funded : swap.amount ≤ escrow) :
-      Step hash ⟨pre ++ swap :: post, escrow, used⟩ (.refund pre.length now)
-        ⟨pre ++ { swap with status := .refunded } :: post, escrow - swap.amount, used⟩
+      (funded : swap.amount ≤ escrow) (covered : swap.bondLock ≤ bonds.aggregate) :
+      Step hash ⟨pre ++ swap :: post, escrow, used, bonds⟩ (.refund pre.length now)
+        ⟨pre ++ { swap with status := .refunded } :: post, escrow - swap.amount, used,
+          bonds.slash swap.solver swap.bondLock⟩
+  | deposit {xs escrow used bonds solver amount} :
+      Step hash ⟨xs, escrow, used, bonds⟩ (.deposit solver amount)
+        ⟨xs, escrow, used, bonds.deposit solver amount⟩
+  | withdraw {xs escrow used bonds solver amount}
+      (free : amount ≤ bonds.total solver - bonds.locked solver)
+      (covered : amount ≤ bonds.aggregate) :
+      Step hash ⟨xs, escrow, used, bonds⟩ (.withdraw solver amount)
+        ⟨xs, escrow, used, bonds.withdraw solver amount⟩
   | stutter (s : State) : Step hash s .stutter s
 
 /-- A finite execution, extended by one operation at a time. -/
@@ -114,7 +167,7 @@ theorem timelock_refund_safety {hash : Word → Word} {before after : State} {id
     (step : Step hash before (.refund id now) after) :
     ∃ s, before.swapAt id = some s ∧ s.status = .open ∧ s.timelock.toNat ≤ now := by
   cases step with
-  | refund isOpen expired _ =>
+  | refund isOpen expired _ _ =>
     exact ⟨_, at_middle _ _ _, isOpen, expired⟩
 
 /-- A successful claim starts from an open, unexpired swap and matches its hashlock. -/
@@ -145,10 +198,10 @@ theorem escrow_step_conservation {hash : Word → Word} {before after : State} {
   | claim isOpen _ _ _ _ _ =>
     simp [openSum_append, openSum_cons, Swap.openAmount, isOpen] at balanced ⊢
     omega
-  | refund isOpen _ _ =>
+  | refund isOpen _ _ _ =>
     simp [openSum_append, openSum_cons, Swap.openAmount, isOpen] at balanced ⊢
     omega
-  | stutter => exact balanced
+  | deposit | withdraw | stutter => exact balanced
 
 /-- The liability invariant holds from deployment along every finite execution. -/
 theorem escrow_balance_conservation {hash : Word → Word} {s : State}
@@ -163,8 +216,8 @@ private theorem terminal_step {hash : Word → Word} {before after : State} {a :
     after.swapAt id = some s := by
   cases step with
   | opened => exact append_preserves_existing found
-  | stutter => exact found
-  | @claim pre post target _ _ _ _ _ isOpen _ _ _ _ _ =>
+  | deposit | withdraw | stutter => exact found
+  | @claim pre post target _ _ _ _ _ _ isOpen _ _ _ _ _ =>
     change (pre ++ target :: post)[id]? = some s at found
     by_cases h : id = pre.length
     · rw [h, at_middle] at found
@@ -173,7 +226,7 @@ private theorem terminal_step {hash : Word → Word} {before after : State} {a :
     · change (pre ++ _ :: post)[id]? = some s
       rw [← at_other pre post target _ id h]
       exact found
-  | @refund pre post target _ _ _ isOpen _ _ =>
+  | @refund pre post target _ _ _ _ isOpen _ _ _ =>
     change (pre ++ target :: post)[id]? = some s at found
     by_cases h : id = pre.length
     · rw [h, at_middle] at found
@@ -212,7 +265,7 @@ private theorem nullifier_step_monotone {hash : Word → Word} {before after : S
     (used : n ∈ before.usedNullifiers) : n ∈ after.usedNullifiers := by
   cases step with
   | claim => exact List.mem_cons_of_mem _ used
-  | opened | refund | stutter => exact used
+  | opened | refund | deposit | withdraw | stutter => exact used
 
 private theorem nullifier_trace_monotone {hash : Word → Word} {before after : State}
     {n : Word} (execution : Trace hash before after) (used : n ∈ before.usedNullifiers) :
@@ -236,6 +289,89 @@ theorem nullifier_uniqueness {hash : Word → Word} {before claimed later final 
   cases second with
   | claim _ _ _ fresh _ _ => exact fresh stillUsed
 
+private theorem lockSum_append (xs ys : List Swap) (solver : Address) :
+    lockSum (xs ++ ys) solver = lockSum xs solver + lockSum ys solver := by
+  simp [lockSum, List.map_append, List.sum_append]
+
+private theorem lockSum_cons (s : Swap) (xs : List Swap) (solver : Address) :
+    lockSum (s :: xs) solver = s.openLockFor solver + lockSum xs solver := rfl
+
+/-- Every recorded lock belongs to an open swap, and each solver covers all
+    its open locks with its own total bond. -/
+def State.bondsBalanced (s : State) : Prop :=
+  ∀ solver, s.bonds.locked solver = lockSum s.swaps solver ∧
+    s.bonds.locked solver ≤ s.bonds.total solver
+
+theorem bond_step_conservation {hash : Word → Word} {before after : State} {a : Action}
+    (step : Step hash before a after) (balanced : before.bondsBalanced) :
+    after.bondsBalanced := by
+  intro who
+  have ⟨locks, funded⟩ := balanced who
+  cases step with
+  | @opened xs _ _ _ _ _ _ _ _ _ solver _ _ _ _ _ _ _ _ free =>
+    by_cases same : who = solver
+    · subst who
+      simp [Bonds.lock, adjust, lockSum, Swap.openLockFor] at locks funded ⊢
+      omega
+    · simp [Bonds.lock, adjust, lockSum, Swap.openLockFor,
+        same, Ne.symm same] at locks funded ⊢
+      exact ⟨locks, funded⟩
+  | @claim pre post swap _ _ _ _ _ _ isOpen _ _ _ _ _ =>
+    by_cases same : who = swap.solver
+    · subst who
+      simp [Bonds.release, adjust, lockSum_append, lockSum_cons, Swap.openLockFor, isOpen] at locks funded ⊢
+      omega
+    · simp [Bonds.release, adjust, lockSum_append, lockSum_cons, Swap.openLockFor,
+        same, Ne.symm same] at locks funded ⊢
+      exact ⟨locks, funded⟩
+  | @refund pre post swap _ _ _ _ isOpen _ _ _ =>
+    by_cases same : who = swap.solver
+    · subst who
+      simp [Bonds.slash, Bonds.release, Bonds.withdraw, adjust, lockSum_append, lockSum_cons,
+        Swap.openLockFor, isOpen] at locks funded ⊢
+      omega
+    · simp [Bonds.slash, Bonds.release, Bonds.withdraw, adjust, lockSum_append, lockSum_cons,
+        Swap.openLockFor, same, Ne.symm same] at locks funded ⊢
+      exact ⟨locks, funded⟩
+  | @deposit _ _ _ _ solver _ =>
+    by_cases same : who = solver <;> simp [Bonds.deposit, adjust, same] at locks funded ⊢ <;> omega
+  | @withdraw _ _ _ _ solver _ free _ =>
+    by_cases same : who = solver
+    · subst who
+      simp [Bonds.withdraw, adjust] at locks funded ⊢
+      omega
+    · simpa [Bonds.withdraw, adjust, same] using And.intro locks funded
+  | stutter => exact ⟨locks, funded⟩
+
+/-- Collateral conservation holds for every successful execution from deployment. -/
+theorem solver_bond_conservation {hash : Word → Word} {s : State}
+    (execution : Trace hash initial s) : s.bondsBalanced := by
+  induction execution with
+  | refl => intro solver; exact ⟨rfl, Nat.le_refl _⟩
+  | tail _ step ih => exact bond_step_conservation step ih
+
+/-- An expired refund removes exactly its own lock from both the assigned
+    solver's balance and aggregate bonds. It preserves free collateral, and the joint
+    liability falls by the exact maker payout (principal plus slashed bond). -/
+theorem solver_slashing_safety {hash : Word → Word} {before after : State} {id now : Nat}
+    (balanced : before.bondsBalanced) (step : Step hash before (.refund id now) after) :
+    ∃ swap, before.swapAt id = some swap ∧ swap.status = .open ∧ swap.timelock.toNat ≤ now ∧
+      after.bonds.aggregate + swap.bondLock = before.bonds.aggregate ∧
+      after.bonds.total swap.solver + swap.bondLock = before.bonds.total swap.solver ∧
+      after.bonds.locked swap.solver + swap.bondLock = before.bonds.locked swap.solver ∧
+      after.bonds.total swap.solver - after.bonds.locked swap.solver =
+        before.bonds.total swap.solver - before.bonds.locked swap.solver ∧
+      after.escrow + after.bonds.aggregate + (swap.amount + swap.bondLock) =
+        before.escrow + before.bonds.aggregate := by
+  cases step with
+  | @refund pre post swap _ _ _ bonds isOpen expired principalCovered covered =>
+    have ⟨locks, funded⟩ := balanced swap.solver
+    simp [lockSum_append, lockSum_cons, Swap.openLockFor, isOpen] at locks
+    change bonds.locked swap.solver ≤ bonds.total swap.solver at funded
+    refine ⟨swap, at_middle _ _ _, isOpen, expired, ?_⟩
+    simp [Bonds.slash, Bonds.release, Bonds.withdraw, adjust]
+    omega
+
 end ShadeZEC
 
 #print axioms ShadeZEC.atomic_exclusivity
@@ -244,3 +380,5 @@ end ShadeZEC
 #print axioms ShadeZEC.escrow_balance_conservation
 #print axioms ShadeZEC.nullifier_uniqueness
 #print axioms ShadeZEC.swap_terminal_stability
+#print axioms ShadeZEC.solver_bond_conservation
+#print axioms ShadeZEC.solver_slashing_safety

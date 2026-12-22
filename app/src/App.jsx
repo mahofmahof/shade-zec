@@ -1,875 +1,225 @@
-import { useEffect, useRef, useState } from 'react';
-import { SHADE_ZEC_CONFIG as config } from './config.js';
-import {
-  ABI,
-  DEMO_COUNTERPARTY,
-  DEMO_MAKER,
-  claimCalldata,
-  claimSwap,
-  generateHtlc,
-  generateNote,
-  hashPreimage,
-  isAddress,
-  isWord,
-  memoByteLength,
-  openCalldata,
-  openSwap,
-  parseOpen,
-  refundCalldata,
-  refundSwap,
-} from './swap.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Action, Badge, BrandMark, Flash, Icon, short, stamp } from './ui.jsx';
+import { ComplianceView, InspectorView, SecurityView, SolversView, SwapView, formatBnb } from './views.jsx';
+import { SHADE_ZEC_CONFIG as C } from './config.js';
+import { DEMO_MAKER, LOCAL_SOLVER, ORCHARD, ZERO_ADDRESS, advance, claimCalldata, claimSwap, encode, freeBond, initialState, isAddress, isWord, makeReceipt, mutateByte, openCalldata, openSwap, parseAmount, prepare, quote, randomHex, refundCalldata, refundSwap, registerCalldata, solverAction, verifyReceipt, withdrawCalldata } from './swap.js';
+import { LIVE_DOMAIN, connectWallet, openedId, readSolver, readSwap, readTelemetry, rpc, sendTx, verifyLiveAudit } from './live.js';
 
-const shapes = {
-  shield: (
-    <>
-      <path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" />
-      <path d="M9 10h6l-6 5h6" />
-    </>
-  ),
-  lock: (
-    <>
-      <rect x="5" y="10" width="14" height="11" rx="2" />
-      <path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3" />
-    </>
-  ),
-  arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
-  external: <path d="M8 5h11v11M19 5 5 19" />,
-  key: (
-    <>
-      <circle cx="8" cy="15" r="5" />
-      <path d="m12 11 7-7 2 2m-5 1 2 2" />
-    </>
-  ),
-  layers: (
-    <>
-      <path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5" />
-    </>
-  ),
-  code: <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16" />,
-  test: (
-    <path d="M9 3h6m-5 0v7l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8" />
-  ),
-  copy: (
-    <>
-      <rect x="8" y="8" width="12" height="12" rx="2" />
-      <path d="M16 4H6a2 2 0 0 0-2 2v10" />
-    </>
-  ),
-};
-function Icon({ name, size = 18 }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.65"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {shapes[name]}
-    </svg>
-  );
-}
-
-function Field({ label, children, hint }) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
-}
-function Output({
-  label,
-  value,
-  placeholder = 'Not generated yet',
-  privateValue = false,
-}) {
-  const [copied, setCopied] = useState('');
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(value);
-    } catch {
-      setCopied('failed');
-    }
-  }
-  return (
-    <div className="output">
-      <div className="output-label">
-        {label}
-        {value && !privateValue && (
-          <button
-            type="button"
-            className="copy"
-            aria-label={`Copy ${label}`}
-            onClick={copy}
-          >
-            <Icon name="copy" size={14} />
-            {copied === value
-              ? 'Copied'
-              : copied === 'failed'
-                ? 'Select to copy'
-                : 'Copy'}
-          </button>
-        )}
-      </div>
-      <code className={value ? '' : 'placeholder'}>{value || placeholder}</code>
-    </div>
-  );
-}
-function Step({ number, title, description, icon, children }) {
-  return (
-    <section className="step" aria-labelledby={`title-${number}`}>
-      <div className="step-heading">
-        <div className="step-icon">
-          <Icon name={icon} size={22} />
-        </div>
-        <div>
-          <span className="eyebrow">STEP {number}</span>
-          <h3 id={`title-${number}`}>{title}</h3>
-          <p>{description}</p>
-        </div>
-      </div>
-      <div className="step-body">{children}</div>
-    </section>
-  );
-}
-function HeroArt() {
-  return (
-    <div className="hero-art" aria-hidden="true">
-      <div className="art-grid" />
-      <svg className="diagram" viewBox="0 0 420 240" fill="none">
-        <defs>
-          <linearGradient
-            id="wire"
-            x1="0"
-            y1="0"
-            x2="420"
-            y2="0"
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop stopColor="#f4b728" />
-            <stop offset="1" stopColor="#10b981" />
-          </linearGradient>
-        </defs>
-        <circle
-          cx="210"
-          cy="119"
-          r="84"
-          stroke="#2a2d2c"
-          strokeDasharray="3 6"
-        />
-        <circle cx="210" cy="119" r="64" stroke="#34322a" />
-        <path
-          d="M12 76h44l45 43h55m108 0h55l45-43h44M12 163h44l45-44m218 0 45 44h44"
-          stroke="url(#wire)"
-          opacity=".5"
-        />
-        <g fill="#121215" stroke="url(#wire)">
-          <circle cx="54" cy="119" r="23" />
-          <circle cx="366" cy="119" r="23" />
-          <circle cx="101" cy="119" r="4" />
-          <circle cx="319" cy="119" r="4" />
-        </g>
-        <path
-          d="M48 112h12l-12 14h12m-6-16v2m0 14v2"
-          stroke="#f4b728"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="m357 119 9-9 9 9-9 9-9-9Zm6 0 3-3 3 3-3 3-3-3Z"
-          stroke="#10b981"
-          strokeWidth="1.6"
-        />
-        <path
-          d="M210 76 247 91v28c0 23-15 39-37 49-22-10-37-26-37-49V91l37-15Z"
-          fill="#181710"
-          stroke="#f4b728"
-          strokeWidth="1.6"
-        />
-        <rect
-          x="198"
-          y="115"
-          width="24"
-          height="19"
-          rx="4"
-          stroke="#f4b728"
-          strokeWidth="1.6"
-        />
-        <path
-          d="M203 114v-5a7 7 0 0 1 14 0v5m-7 8v4"
-          stroke="#f4b728"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-        />
-      </svg>
-      <div className="art-labels">
-        <span>01 / ORCHARD</span>
-        <span>02 / SHA-256</span>
-        <span>03 / BNB TESTNET</span>
-      </div>
-    </div>
-  );
-}
+const nav = [['Swap','swap'], ['Inspector','inspect'], ['Solvers','solvers'], ['Compliance','file'], ['Security','shield']];
+const draft = (live) => ({ reverse: false, amount: '1.00', recipient: live ? '' : C.demoPayout, solver: live ? ZERO_ADDRESS : ORCHARD });
+const selection = x => x == null || x === '' ? null : BigInt(x);
+const openData = s => openCalldata(s.hashlock, s.noteCommitment, s.auditCommitment, s.expiry, s.stealthRecipient, s.solver);
+const hhmm = s => stamp(s).replace(' UTC', '');
+const makeDemoTerms = (state, quoteValues, params = {}) => prepare({ ...quoteValues, stealthRecipient: randomHex(20), solver: ORCHARD, maker: DEMO_MAKER, expiry: state.now + 300, reverse: false, domain: state.domain, ...params });
+const validId = (id) => { if (!/^\d{1,78}$/.test(String(id)) || BigInt(id) >= 2n ** 256n) throw Error('Enter a valid numeric swap ID.'); return BigInt(id); };
 
 export default function App() {
-  const [zec, setZec] = useState('0.1');
-  const [memo, setMemo] = useState('');
-  const [note, setNote] = useState(null);
-  const [htlc, setHtlc] = useState(null);
-  const [preimage, setPreimage] = useState('');
-  const [visible, setVisible] = useState(false);
-  const [check, setCheck] = useState(null);
-  const [amount, setAmount] = useState('0.05');
-  const [minutes, setMinutes] = useState('30');
-  const [counterparty, setCounterparty] = useState(DEMO_COUNTERPARTY);
-  const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
-  const [swap, setSwap] = useState(null);
-  const [nextId, setNextId] = useState(0);
-  const [tab, setTab] = useState('open');
-  const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState(null);
-  const usedNullifiers = useRef(new Set());
-  const opened = swap?.status === 'open';
-  const settled = swap && !opened;
-  const expired = opened && clock >= swap.expiry;
-  const expectedHash = swap?.hashlock ?? htlc?.hashlock;
-  const preimageStatus = !expectedHash
-    ? 'Generate a hashlock to begin.'
-    : !isWord(preimage)
-      ? 'Invalid format: expected 32 hex bytes.'
-      : check?.input !== preimage || check?.expected !== expectedHash
-        ? 'Checking SHA-256…'
-        : check.error ||
-          (check.match
-            ? 'SHA-256 matches the hashlock.'
-            : 'SHA-256 does not match the hashlock.');
+  const [view, setView] = useState('Swap'), [live, setLive] = useState(false), [terms, setTerms] = useState(() => draft(false));
+  const [state, setState] = useState(initialState), [sandboxId, setSandboxId] = useState(null), [liveId, setLiveId] = useState(null);
+  const [account, setAccount] = useState(''), [data, setData] = useState(null), [rpcError, setRpcError] = useState(''), [syncing, setSyncing] = useState(false);
+  const [knownOrders, setKnownOrders] = useState({}), [knownSolvers, setKnownSolvers] = useState({}), [local, setLocal] = useState({});
+  const trackedIds = useRef(new Set()), trackedSolvers = useRef(new Set()), readSeq = useRef(0);
+  const [notice, setNotice] = useState(null), [broadcast, setBroadcast] = useState(''), [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [auditId, setAuditId] = useState(''), [latest, setLatest] = useState(null), [auditor, setAuditorText] = useState(''), [result, setResult] = useState(null);
+  const say = (text, tone = 'success') => setNotice({ text, tone });
+  const setAuditor = (s) => { setAuditorText(s); setResult(null); };
+  const selectedId = live ? liveId : sandboxId;
+  const select = (id) => (live ? setLiveId : setSandboxId)(selection(id));
+  const solvers = live ? Object.values({ ...Object.fromEntries((data?.solvers ?? []).map(s => [s.address, s])), ...knownSolvers }) : state.solvers;
+  const swaps = live ? Object.values({ ...Object.fromEntries((data?.swaps ?? []).map(s => [s.id.toString(), s])), ...knownOrders }).map(s => {
+    const payload = local[s.hashlock];
+    if (!payload || payload.auditCommitment !== s.auditCommitment || payload.maker !== s.maker) return s;
+    return { ...payload, ...s, ...(s.status === 'claimed' && s.claimedNullifier === payload.nullifier ? { revealed: payload.preimage } : {}) };
+  }).sort((a, b) => a.id > b.id ? -1 : 1) : state.swaps;
+  const active = swaps.find(s => s.id === selectedId);
+  const now = live ? data?.timestamp : state.now;
+
+  const refresh = useCallback(async (overrideAccount, forceOrders = live) => {
+    const seq = ++readSeq.current;
+    setSyncing(true);
+    try {
+      const snapshot = await readTelemetry({ orders: forceOrders, account: typeof overrideAccount === 'string' ? overrideAccount : account, trackedIds: [...trackedIds.current], trackedSolvers: [...trackedSolvers.current] });
+      if (seq === readSeq.current) {
+        setData(prev => ({ ...prev, ...snapshot })); setRpcError('');
+        if (snapshot.swaps) {
+          setLiveId(prev => prev ?? snapshot.swaps[0]?.id ?? null);
+          setKnownOrders(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !snapshot.swaps.some(s => String(s.id) === id))));
+        }
+        if (snapshot.solvers) setKnownSolvers(prev => Object.fromEntries(Object.entries(prev).filter(([a]) => !snapshot.solvers.some(s => s.address === a))));
+      }
+      return snapshot;
+    } catch (e) { if (seq === readSeq.current) setRpcError(e.message); return null; }
+    finally { if (seq === readSeq.current) setSyncing(false); }
+  }, [account, live]);
+
   useEffect(() => {
-    if (!expectedHash || !isWord(preimage)) return;
-    let current = true;
-    hashPreimage(preimage)
-      .then((digest) => {
-        if (current)
-          setCheck({
-            input: preimage,
-            expected: expectedHash,
-            match: digest === expectedHash,
-          });
-      })
-      .catch((error) => {
-        if (current)
-          setCheck({
-            input: preimage,
-            expected: expectedHash,
-            error: error.message,
-          });
-      });
-    return () => {
-      current = false;
-    };
-  }, [preimage, expectedHash]);
+    if (!live && view !== 'Security') return;
+    refresh();
+    const interval = setInterval(() => { if (!busyRef.current) refresh(); }, 20_000);
+    return () => { clearInterval(interval); readSeq.current++; setSyncing(false); };
+  }, [live, view, refresh]);
+  useEffect(() => {
+    const provider = window.ethereum;
+    if (!live || !provider?.on) return;
+    const handleAccounts = (accounts) => setAccount(accounts[0]?.toLowerCase() ?? '');
+    const handleChain = (chain) => { if (chain !== '0x61') { setAccount(''); say('Wallet left BSC Testnet. Reconnect before signing.', 'info'); } };
+    provider.on('accountsChanged', handleAccounts); provider.on('chainChanged', handleChain);
+    return () => { provider.removeListener?.('accountsChanged', handleAccounts); provider.removeListener?.('chainChanged', handleChain); };
+  }, [live]);
+  useEffect(() => { window.scrollTo(0, 0); }, [view]);
+  useEffect(() => {
+    if (!notice || busy) return;
+    const timer = setTimeout(() => setNotice(null), 9000);
+    return () => clearTimeout(timer);
+  }, [notice, busy]);
 
-  const deployed =
-    config.isDeployed &&
-    isAddress(config.vaultAddress) &&
-    !/^0x0+$/i.test(config.vaultAddress);
-  const explorer = (route, value) =>
-    `${config.explorerBaseUrl}/${route}/${value}`;
-  const getTerms = () =>
-    parseOpen({
-      commitment: note?.commitment,
-      hashlock: htlc?.hashlock,
-      counterparty,
-      amount,
-      minutes,
-      now: clock,
-    });
-  let terms = swap;
-  if (!terms) {
-    try {
-      terms = getTerms();
-    } catch {
-      /* incomplete draft */
-    }
+  async function task(fn) {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true); setNotice(null);
+    try { await fn(); }
+    catch (e) { say(e.message || 'Action failed.', 'danger'); }
+    finally { busyRef.current = false; setBusy(false); }
   }
-  let calldata = '';
-  let previewHint = 'Complete the swap inputs to preview calldata.';
-  if (tab === 'open' && terms)
-    calldata = openCalldata(
-      terms.hashlock,
-      terms.commitment,
-      terms.expiry,
-      terms.counterparty,
-    );
-  if (tab === 'claim') {
-    previewHint = !swap
-      ? 'Open a swap first.'
-      : !visible
-        ? 'Preimage hidden. Reveal it in step 02 to preview the exact calldata.'
-        : 'A valid 32-byte preimage and nullifier are required.';
-    if (swap?.revealed)
-      calldata = claimCalldata(swap.id, swap.revealed, swap.nullifier);
-    else if (swap && visible && isWord(preimage) && htlc?.nullifier)
-      calldata = claimCalldata(swap.id, preimage, htlc.nullifier);
+  async function getSigner() {
+    const signer = account || await connectWallet();
+    setAccount(signer); return signer;
   }
-  if (tab === 'refund') {
-    previewHint = 'Open a swap first.';
-    if (swap) calldata = refundCalldata(swap.id);
-  }
-
-  async function run(key, action) {
-    setBusy(key);
-    setNotice(null);
-    try {
-      setNotice({ key, message: await action() });
-    } catch (error) {
-      setNotice({ key, message: error.message, error: true });
-    } finally {
-      setBusy('');
-    }
-  }
-  function message(key) {
-    return (
-      notice?.key === key && (
-        <p
-          className={`notice ${notice.error ? 'error' : ''}`}
-          role={notice.error ? 'alert' : 'status'}
-        >
-          {notice.message}
-        </p>
-      )
-    );
-  }
-  const setNewZec = (value) => {
-    setZec(value);
-    setNote(null);
+  const connect = () => task(async () => { const a = await connectWallet(); setAccount(a); say(`Connected ${short(a)} on BSC Testnet (97).`); });
+  const send = (signer, calldata, value) => { setBroadcast(''); return sendTx(signer, calldata, value, hash => { setBroadcast(hash); say('Transaction broadcast. Waiting for confirmation…', 'info'); }); };
+  const resetAudit = () => { setLatest(null); setAuditor(''); setAuditId(''); };
+  const switchMode = (value) => {
+    if (busyRef.current || live === value) return;
+    setLive(value); setTerms(draft(value)); setNotice(null); setBroadcast(''); resetAudit();
+    if (value && window.ethereum?.request) connect();
+    if (!value) setAccount('');
   };
-  const setNewMemo = (value) => {
-    setMemo(value);
-    setNote(null);
+  const reset = () => { setState(initialState()); setSandboxId(null); setTerms(draft(false)); resetAudit(); say('Sandbox reset. Clock, swaps and collateral returned to initial state.', 'info'); };
+  const fresh = () => { setTerms(t => ({ ...t, recipient: randomHex(20) })); say('Fresh random demonstration address generated. It has no spendable key.', 'info'); };
+  const updateLiveOrder = async (id) => {
+    trackedIds.current.add(id);
+    const s = await readSwap(id);
+    setKnownOrders(list => ({ ...list, [String(id)]: s }));
+    return s;
   };
-  const matching =
-    check?.input === preimage &&
-    check?.expected === expectedHash &&
-    check.match;
-  const mismatch =
-    expectedHash &&
-    (!isWord(preimage) ||
-      (check?.input === preimage &&
-        check?.expected === expectedHash &&
-        !check.match));
 
-  return (
-    <>
-      <header className="site-header">
-        <div className="container header-inner">
-          <a className="brand" href="#top">
-            <span className="brand-icon">
-              <Icon name="shield" size={20} />
-            </span>
-            Shade<span>ZEC</span>
-          </a>
-          <nav aria-label="Main">
-            <a href="#console">Swap console</a>
-            <a href="#verification">Verification</a>
-          </nav>
-          <span className="badge header-badge">
-            <i /> SIMULATION MODE
-          </span>
-        </div>
-      </header>
-      <main className="container" id="top">
-        <div className="status-bar" aria-label="Integration status">
-          <span>
-            <i className="dot green" />
-            <b>{config.networkName}</b> <small>Chain {config.chainId}</small>
-          </span>
-          <span title={config.adapterName}>
-            <i className="dot gold" />
-            <b>NoirWallet Zcash Adapter</b> <small>Mock · local only</small>
-          </span>
-          <span>
-            <i className={`dot ${deployed ? 'green' : ''}`} />
-            <b>Vault Contract</b>
-            {deployed ? (
-              <a
-                target="_blank"
-                rel="noreferrer"
-                href={explorer('address', config.vaultAddress)}
-              >
-                {config.vaultAddress.slice(0, 8)}…
-                {config.vaultAddress.slice(-4)}{' '}
-                <Icon name="external" size={12} />
-              </a>
-            ) : (
-              <small>Not configured</small>
-            )}
-          </span>
-        </div>
-        <section className="hero">
-          <div className="hero-content">
-            <span className="eyebrow gold-text">
-              BNB CHAIN PRIVACY HACKATHON
-            </span>
-            <h1>
-              Shielded ZEC <span>↔</span> BNB
-              <br />
-              Atomic Swap Vault
-            </h1>
-            <p>
-              See what a cross-chain swap reveals, what stays local, and how a
-              shared hashlock controls escrow on BNB Chain.
-            </p>
-            <a className="button primary" href="#console">
-              Open swap console <Icon name="arrow" size={16} />
-            </a>
-            <span className="track">Shielded Labs × NoirWallet Track</span>
-          </div>
-          <HeroArt />
-        </section>
+  const open = () => task(async () => {
+    const q = quote(terms.amount, terms.reverse);
+    const recipient = terms.recipient.trim().toLowerCase();
+    if (!isAddress(recipient) || recipient === ZERO_ADDRESS) throw Error('Enter a nonzero 20-byte BNB recipient address.');
+    if (!live) {
+      const s = await makeDemoTerms(state, q, { stealthRecipient: recipient, solver: terms.solver, reverse: terms.reverse });
+      const next = openSwap(state, s); setState(next); setSandboxId(next.swaps[0].id);
+      say(`Swap opened · ${formatBnb(s.value)} escrowed${next.swaps[0].bondLock ? ` · ${formatBnb(next.swaps[0].bondLock)} solver bond locked` : ''}.`);
+    } else {
+      if (recipient === C.demoPayout.toLowerCase()) throw Error('Use a recipient you control, not the demo payout address.');
+      const signer = await getSigner();
+      if (recipient === signer) throw Error('The vault requires a recipient different from the maker.');
+      if (terms.solver === signer) throw Error('The vault requires a solver different from the maker.');
+      const head = await rpc('eth_getBlockByNumber', ['latest', false]);
+      const s = await prepare({ ...q, stealthRecipient: recipient, solver: terms.solver, maker: signer, expiry: Number(BigInt(head.timestamp)) + 900, reverse: terms.reverse, domain: LIVE_DOMAIN });
+      setLocal(v => ({ ...v, [s.hashlock]: s }));
+      say('Confirm the openSwap transaction in MetaMask. Keep this tab open for the local claim secrets.', 'info');
+      const receipt = await send(signer, openData(s), s.value);
+      const id = openedId(receipt); trackedIds.current.add(id); setLiveId(id);
+      await refresh(signer, true); say(`Testnet swap #${id} confirmed. No Zcash funds were sent.`);
+    }
+  });
 
-        <div className="section-heading" id="console">
-          <div>
-            <span className="eyebrow gold-text">INTERACTIVE DEMO</span>
-            <h2>Atomic swap console</h2>
-          </div>
-          <p>
-            Runs in your browser. No wallet connection, funds, or transactions.
-          </p>
-        </div>
-        <Step
-          number="01"
-          title="NoirWallet shielded note"
-          description="Generate a mock Orchard address and a demo commitment with Web Crypto."
-          icon="shield"
-        >
-          <div className="split">
-            <div className="stack">
-              <Field label="Shielded amount (ZEC)">
-                <input
-                  inputMode="decimal"
-                  value={zec}
-                  maxLength={30}
-                  disabled={!!busy || !!swap}
-                  onChange={(e) => setNewZec(e.target.value)}
-                />
-              </Field>
-              <Field
-                label="Private Orchard memo (optional)"
-                hint={`${memoByteLength(memo)} / 512 UTF-8 bytes · use sample text only`}
-              >
-                <textarea
-                  rows="2"
-                  placeholder="Add a demo memo…"
-                  maxLength={512}
-                  value={memo}
-                  disabled={!!busy || !!swap}
-                  onChange={(e) => setNewMemo(e.target.value)}
-                />
-              </Field>
-              <div>
-                <button
-                  className="button primary"
-                  disabled={!!busy || !!swap}
-                  onClick={() =>
-                    run('note', async () => {
-                      setNote(await generateNote(zec, memo));
-                      return 'Demo address and commitment generated locally.';
-                    })
-                  }
-                >
-                  <Icon name="shield" size={16} /> Generate commitment
-                </button>
-              </div>
-              {message('note')}
-            </div>
-            <div className="stack boundaries">
-              <div className="boundary private">
-                <span className="eyebrow">
-                  <Icon name="lock" size={14} /> STAYS PRIVATE · MOCK NOIRWALLET
-                </span>
-                <Output
-                  privateValue
-                  label="Simulated Unified Address (not payable)"
-                  value={note?.mockAddress}
-                />
-                <p>
-                  Raw ZEC amount, memo, mock address, and random salt are never
-                  included in calldata.
-                </p>
-              </div>
-              <div className="boundary public">
-                <span className="eyebrow">
-                  <Icon name="arrow" size={14} /> PUBLIC IN A BNB SWAP
-                </span>
-                <Output label="zecNoteCommitment" value={note?.commitment} />
-                <p>
-                  Real SHA-256 digest of demo inputs, not an Orchard protocol
-                  commitment or proof of payment.
-                </p>
-              </div>
-            </div>
-          </div>
-        </Step>
-        <Step
-          number="02"
-          title="SHA-256 secret & hashlock"
-          description="Hash the raw 32-byte preimage, not the characters of its hex representation."
-          icon="key"
-        >
-          <div className="split">
-            <div className="stack">
-              <div>
-                <button
-                  className="button primary"
-                  disabled={!!busy || !!swap}
-                  onClick={() =>
-                    run('htlc', async () => {
-                      const next = await generateHtlc();
-                      setHtlc(next);
-                      setPreimage(next.preimage);
-                      setVisible(false);
-                      return 'Random preimage and replay nullifier generated.';
-                    })
-                  }
-                >
-                  <Icon name="key" size={16} /> Generate HTLC material
-                </button>
-              </div>
-              <Field
-                label="Preimage (bytes32)"
-                hint="Keep it hidden until claim. Editing it tests against the existing hashlock."
-              >
-                <input
-                  type={visible ? 'text' : 'password'}
-                  className="mono"
-                  autoComplete="off"
-                  spellCheck="false"
-                  maxLength={66}
-                  placeholder="0x…"
-                  value={preimage}
-                  disabled={!htlc || !visible || !!busy || !!settled}
-                  onChange={(e) => setPreimage(e.target.value)}
-                />
-              </Field>
-              <div className="inline">
-                <button
-                  className="button secondary"
-                  disabled={!htlc}
-                  onClick={() => setVisible(!visible)}
-                >
-                  {visible ? 'Hide preimage' : 'Reveal / edit preimage'}
-                </button>
-                <span
-                  className={`check ${matching ? 'success' : mismatch ? 'error' : ''}`}
-                  role="status"
-                >
-                  {preimageStatus}
-                </span>
-              </div>
-              {message('htlc')}
-            </div>
-            <div className="stack">
-              <Output
-                label="hashlock · SHA-256(preimage)"
-                value={htlc?.hashlock}
-              />
-              <Output
-                label="Demo replay nullifier · public on claim"
-                value={htlc?.nullifier}
-              />
-              <p className="muted">
-                The nullifier is a random replay marker, not a Zcash note
-                nullifier.
-              </p>
-            </div>
-          </div>
-        </Step>
-        <Step
-          number="03"
-          title="Atomic swap lifecycle"
-          description="Open escrow, then claim before expiry or refund at or after expiry. Only one can succeed."
-          icon="layers"
-        >
-          <fieldset disabled={!!swap || !!busy} className="terms">
-            <legend className="sr-only">Swap terms</legend>
-            <Field label="Escrow (tBNB)">
-              <input
-                inputMode="decimal"
-                maxLength={100}
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-              />
-            </Field>
-            <Field label="Timelock (minutes)">
-              <input
-                inputMode="numeric"
-                maxLength={4}
-                value={minutes}
-                onChange={(e) => setMinutes(e.target.value)}
-              />
-            </Field>
-            <Field label="Counterparty (BNB address)">
-              <input
-                className="mono"
-                spellCheck="false"
-                maxLength={42}
-                value={counterparty}
-                onChange={(e) => setCounterparty(e.target.value)}
-              />
-            </Field>
-          </fieldset>
-          <div className="escrow" aria-live="polite">
-            <div>
-              <span className="eyebrow">
-                SWAP STATE {swap ? ` / #${swap.id}` : ''}
-              </span>
-              <strong
-                className={opened ? 'gold-text' : settled ? 'success' : ''}
-              >
-                {!swap
-                  ? 'Draft'
-                  : expired
-                    ? 'Open · refundable'
-                    : opened
-                      ? 'Open · locked'
-                      : swap.status === 'claimed'
-                        ? 'Claimed · paid to counterparty'
-                        : 'Refunded · returned to maker'}
-              </strong>
-            </div>
-            <div>
-              <span className="eyebrow">IN ESCROW</span>
-              <strong className="mono">
-                {opened ? swap.amount : '0'} tBNB
-              </strong>
-            </div>
-            <div>
-              <span className="eyebrow">DEMO CLOCK (UTC)</span>
-              <time
-                className="mono"
-                dateTime={new Date(clock * 1000).toISOString()}
-              >
-                {new Date(clock * 1000).toISOString().slice(11, 19)} UTC
-              </time>
-            </div>
-            <div>
-              <span className="eyebrow">EXPIRY (UNIX)</span>
-              <strong className="mono">{terms?.expiry ?? '—'}</strong>
-            </div>
-          </div>
-          <div className="actions">
-            <button
-              className="button primary"
-              disabled={!!swap || !!busy}
-              onClick={() =>
-                run('swap', () => {
-                  const draft = getTerms();
-                  setSwap(openSwap(nextId, draft));
-                  setNextId(nextId + 1);
-                  setTab('open');
-                  return `${draft.amount} tBNB locked in demo escrow.`;
-                })
-              }
-            >
-              Open swap
-            </button>
-            <button
-              className="button secondary"
-              disabled={!opened || expired || !!busy}
-              onClick={() =>
-                run('swap', async () => {
-                  const result = await claimSwap(
-                    swap,
-                    preimage,
-                    htlc?.nullifier,
-                    usedNullifiers.current,
-                    clock,
-                  );
-                  usedNullifiers.current.add(result.nullifier);
-                  setSwap(result);
-                  setTab('claim');
-                  return 'Counterparty paid in the demo. The preimage is now public; no ZEC was redeemed.';
-                })
-              }
-            >
-              Claim swap
-            </button>
-            <button
-              className="button secondary"
-              disabled={!expired || !!busy}
-              onClick={() =>
-                run('swap', () => {
-                  setSwap(refundSwap(swap, clock));
-                  setTab('refund');
-                  return 'Demo escrow returned to the maker. This swap can no longer be claimed.';
-                })
-              }
-            >
-              Refund swap
-            </button>
-            <button
-              className="button secondary"
-              disabled={!opened || expired || !!busy}
-              onClick={() => {
-                setClock(swap.expiry);
-                setTab('refund');
-                setNotice({
-                  key: 'swap',
-                  message:
-                    'Demo clock advanced to expiry. Claim is disabled; refund is available.',
-                });
-              }}
-            >
-              Advance to expiry
-            </button>
-            {settled && (
-              <button
-                className="button secondary"
-                disabled={!!busy}
-                onClick={() => {
-                  setSwap(null);
-                  setNote(null);
-                  setHtlc(null);
-                  setPreimage('');
-                  setCheck(null);
-                  setVisible(false);
-                  setTab('open');
-                  setNotice(null);
-                }}
-              >
-                New swap
-              </button>
-            )}
-          </div>
-          {message('swap')}
-          {swap?.recipient && (
-            <Output label="Simulated payout recipient" value={swap.recipient} />
-          )}
-          <div className="calldata">
-            <div className="calldata-head">
-              <span className="eyebrow">
-                <Icon name="code" size={16} /> SOLIDITY CALLDATA
-              </span>
-              <div className="tabs" aria-label="Calldata preview method">
-                {Object.keys(ABI).map((key) => (
-                  <button
-                    key={key}
-                    aria-pressed={key === tab}
-                    onClick={() => setTab(key)}
-                  >
-                    {key}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <Output
-              label={ABI[tab].signature}
-              value={calldata}
-              placeholder={previewHint}
-              privateValue={tab === 'claim' && !swap?.revealed}
-            />
-            <p>
-              <code>
-                msg.value:{' '}
-                {tab === 'open'
-                  ? terms
-                    ? `${terms.value} wei`
-                    : '—'
-                  : '0 wei'}
-              </code>{' '}
-              · Encoded for the checked-in vault ABI. IDs and timestamps are
-              simulated.
-            </p>
-          </div>
-          <p className="muted">
-            The clock moves only when you advance it. The demo maker (
-            <code>{DEMO_MAKER.slice(0, 8)}…</code>) opens the swap. The vault
-            pays its stored counterparty on claim or its maker on refund,
-            regardless of who submits. Nothing is signed or broadcast.
-          </p>
-        </Step>
+  const claim = (id, preimage = '', nullifier = '') => task(async () => {
+    const s = swaps.find(x => x.id === id);
+    if (!s) throw Error('Select an open swap first.');
+    const p = preimage.trim() || s.preimage, n = nullifier.trim() || s.nullifier;
+    if (!isWord(p) || !isWord(n)) throw Error('No claim secrets available. Select this swap, then enter bytes32 preimage and nullifier in the Swap timeline.');
+    if (!live) {
+      const next = await claimSwap(state, id, p, n);
+      setState(next); setSandboxId(id);
+      setLatest(await makeReceipt(next.swaps.find(x => x.id === id)));
+      say(`Claim verified · ${formatBnb(s.value)} paid to ${short(s.stealthRecipient)} · collateral released.`);
+    } else {
+      const signer = await getSigner(); await send(signer, claimCalldata(id, p, n));
+      setLiveId(id); setKnownOrders(rows => ({ ...rows, [String(id)]: { ...s, status: 'claimed', revealed: p, claimedNullifier: n } })); await refresh(signer, true); say(`Claim for testnet swap #${id} confirmed.`);
+    }
+  });
+  const refund = (id) => task(async () => {
+    if (id == null) throw Error('Select an open swap first.');
+    if (!live) {
+      const next = refundSwap(state, id); setState(next);
+      const s = next.swaps.find(x => x.id === id);
+      say(`Refund executed · ${formatBnb(s.paid)} returned to maker${s.bondLock ? ` including ${formatBnb(s.bondLock)} slashed bond` : ''}.`);
+    } else {
+      const signer = await getSigner(); await send(signer, refundCalldata(id));
+      const s = swaps.find(x => x.id === id);
+      if (s) setKnownOrders(rows => ({ ...rows, [String(id)]: { ...s, status: 'refunded' } }));
+      await refresh(signer, true); say(`Refund for testnet swap #${id} confirmed.`);
+    }
+  });
+  const advanceTime = () => { const delta = Math.max(60, (active?.status === 'open' ? active.expiry : state.now) - state.now + 1); setState(advance(state, delta)); say(`Sandbox clock advanced ${delta}s${active?.status === 'open' ? ' past the timelock' : ''}.`, 'info'); };
 
-        <div className="section-heading" id="verification">
-          <div>
-            <span className="eyebrow gold-text">
-              ARCHITECTURE &amp; VERIFICATION
-            </span>
-            <h2>What to verify</h2>
-          </div>
-          <p>
-            Solidity tests and a Lean model verify different parts of the
-            design.
-          </p>
-        </div>
-        <section className="verification" aria-label="Verification targets">
-          <article>
-            <Icon name="shield" />
-            <h3>
-              <code>ShadeZECVault.sol</code>
-            </h3>
-            <p>
-              SHA-256 precompile <code>0x02</code>, checks-effects-interactions
-              and a custom <code>nonReentrant</code> guard.
-            </p>
-            <span>SOLIDITY VAULT</span>
-          </article>
-          <article>
-            <Icon name="test" />
-            <h3>Foundry unit &amp; fuzz</h3>
-            <p>
-              Exercise claim and refund boundaries, wrong preimages, replay
-              protection, and escrow accounting.
-            </p>
-            <span>CONTRACT TEST SUITE</span>
-          </article>
-          <article>
-            <Icon name="code" />
-            <h3>Lean 4 formal verification</h3>
-            <p>
-              Six checked properties, zero <code>sorry</code> placeholders.
-              Covers the abstract escrow model, not the bytecode.
-            </p>
-            <span>LEAN MODEL</span>
-          </article>
-        </section>
-        {deployed &&
-          (isWord(config.deployTxHash) || isWord(config.sampleSwapTxHash)) && (
-            <div className="receipts">
-              {isWord(config.deployTxHash) && (
-                <a
-                  href={explorer('tx', config.deployTxHash)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Deployment transaction <Icon name="external" size={14} />
-                </a>
-              )}
-              {isWord(config.sampleSwapTxHash) && (
-                <a
-                  href={explorer('tx', config.sampleSwapTxHash)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Sample swap transaction <Icon name="external" size={14} />
-                </a>
-              )}
-            </div>
-          )}
-        <footer>
-          <a className="brand" href="#top">
-            <Icon name="shield" size={18} /> Shade<span>ZEC</span>
-          </a>
-          <span>Hackathon prototype · {config.zcashNetwork}</span>
-        </footer>
-      </main>
-    </>
-  );
+  const runScenario = (kind) => task(async () => {
+    const q = quote('1', false);
+    const solver = state.solvers.find(s => s.address === ORCHARD && s.active && freeBond(s) >= q.value / 10n)
+      ?? state.solvers.find(s => s.active && freeBond(s) >= q.value / 10n);
+    if (kind === 'timeout' && !solver) throw Error('No solver has enough free bond for the timeout scenario. Top up a solver or reset the sandbox.');
+    const payload = await makeDemoTerms(state, q, { solver: solver?.address ?? ZERO_ADDRESS });
+    let next = openSwap(state, payload), s = next.swaps[0];
+    if (kind === 'bad') {
+      try { await claimSwap(next, s.id, mutateByte(s.preimage), s.nullifier); throw Error('Scenario did not reject bad preimage.'); }
+      catch (e) { if (e.message !== 'InvalidPreimage') throw e; say('InvalidPreimage · SHA-256 mismatch. Escrow and collateral remain locked.', 'danger'); }
+    } else if (kind === 'timeout') {
+      next = refundSwap(advance(next, s.expiry - next.now + 1), s.id);
+      say(`Timeout settled · ${formatBnb(s.value)} principal + ${formatBnb(s.bondLock)} slashed bond paid to maker.`);
+    } else {
+      next = await claimSwap(next, s.id, s.preimage, s.nullifier);
+      setLatest(await makeReceipt(next.swaps[0]));
+      if (kind === 'replay') {
+        const second = await makeDemoTerms(next, q, { solver: solver?.address ?? ZERO_ADDRESS });
+        next = openSwap(next, second); s = next.swaps[0];
+        try { await claimSwap(next, s.id, s.preimage, payload.nullifier); throw Error('Scenario did not reject replay.'); }
+        catch (e) { if (e.message !== 'NullifierAlreadyUsed') throw e; say('NullifierAlreadyUsed · the first payout stands; the second swap remains open.', 'danger'); }
+      } else say('Happy path settled · secret verified, principal paid, bond unlocked, and audit receipt generated.');
+    }
+    setState(next); setSandboxId(s.id);
+  });
+
+  const solverMutation = (kind, { fee, metadata, amount }) => task(async () => {
+    const value = kind === 'register' && /^0+(?:\.0+)?$/.test(amount.trim()) ? 0n : parseAmount(amount);
+    const feeBps = kind === 'register' && /^\d+$/.test(fee) ? Number(fee) : -1;
+    if (kind === 'register' && (feeBps < 0 || feeBps > 500)) throw Error('Advertised fee must be 0–500 basis points.');
+    if (live) {
+      const signer = await getSigner();
+      const calldata = kind === 'register' ? registerCalldata(feeBps, metadata) : kind === 'topUp' ? encode('topUp') : withdrawCalldata(value);
+      await send(signer, calldata, kind === 'withdraw' ? 0n : value);
+      trackedSolvers.current.add(signer); await refresh(signer, true);
+    } else setState(solverAction(state, kind, { value, feeBps, metadata }));
+    say({ register: 'Solver registered.', topUp: 'Solver bond topped up.', withdraw: 'Free collateral withdrawn.' }[kind]);
+  });
+  const lookupSwap = (id) => task(async () => { const n = validId(id); const s = await updateLiveOrder(n); if (s.status === 'none') { trackedIds.current.delete(n); setKnownOrders(rows => { const next = { ...rows }; delete next[String(n)]; return next; }); throw Error('No swap exists at that ID.'); } setLiveId(n); say(`Loaded testnet swap #${n}.`); });
+  const lookupSolver = (address) => task(async () => { const a = address.trim().toLowerCase(); if (!isAddress(a) || a === ZERO_ADDRESS) throw Error('Enter a valid nonzero BNB address.'); const s = await readSolver(a); trackedSolvers.current.add(a); setKnownSolvers(v => ({ ...v, [a]: s })); say(`Loaded solver ${short(a)}.`); });
+  const generateReceipt = (s) => task(async () => { setLatest(await makeReceipt(s)); setAuditId(String(s.id)); say(`Selective disclosure receipt generated for swap #${s.id}.`); });
+  const verify = () => task(async () => {
+    setResult(null);
+    let receipt, id;
+    try { receipt = JSON.parse(auditor); id = validId(receipt?.swapId); }
+    catch { setResult({ ok: false, text: 'Malformed receipt JSON or swap ID.' }); return; }
+    const domain = live ? LIVE_DOMAIN : state.domain;
+    if (receipt.domain !== domain) { setResult({ ok: false, text: 'Receipt belongs to another network or sandbox session.' }); return; }
+    try {
+      const s = live ? await readSwap(id) : swaps.find(s => s.id === id);
+      const ok = await verifyReceipt(receipt, s, domain) && (!live || await verifyLiveAudit(id, receipt.auditCommitment));
+      setResult({ ok, text: ok ? 'Receipt fields match the note and audit commitments stored for this settled swap.' : 'Receipt fields or commitment do not match this settled swap.' });
+    } catch (e) { setResult({ ok: false, unavailable: live, text: e.message }); }
+  });
+  const props = { live, view, setView, active, selectedId, swaps, select, state, data, terms, setTerms, solvers, busy, runScenario, fresh, open, claim, advance: advanceTime, refund, account, connect, now, feed: state.feed, solverMutation, lookupSwap, lookupSolver, inspect: id => { select(id); setView('Inspector'); }, refresh: () => refresh(), auditId, setAuditId, generateReceipt, latest, auditor, setAuditor, verify, result };
+  return <div className="app">
+    <header className="topbar"><div className="nav-shell"><button className="brand" onClick={() => setView('Swap')} aria-label="ShadeZEC home"><BrandMark/><span>Shade<span>ZEC</span></span><Badge tone="gold">v2</Badge></button><nav aria-label="Main navigation">{nav.map(([name, icon]) => <button key={name} type="button" aria-current={view === name ? 'page' : undefined} className={view === name ? 'nav-active' : ''} onClick={() => setView(name)}><Icon name={icon} size={16}/>{name}</button>)}</nav><div className="mode segmented" aria-label="Execution mode"><button title="Interactive Sandbox" aria-pressed={!live} onClick={() => switchMode(false)} disabled={busy} className={!live ? 'selected' : ''}><i/> <span>Sandbox</span></button><button title="Live BSC Testnet (97)" aria-pressed={live} onClick={() => switchMode(true)} disabled={busy} className={live ? 'selected' : ''}><i/> <span>Live BSC&nbsp;97</span></button></div></div></header>
+    <div className="statusbar"><div className="shell status-inner"><span className="network"><i/>{live ? 'LIVE BSC TESTNET' : 'INTERACTIVE SANDBOX'}<span className="status-dot">/</span><span className="status-muted">{live ? 'CHAIN ID 97' : 'NO WALLET REQUIRED'}</span></span><div className="status-actions">{live ? <><span className="clock"><Icon name="pulse" size={15}/>{data ? `BLOCK ${data.block}` : 'AWAITING RPC'}</span><Action icon="wallet" onClick={connect} disabled={busy}>{account ? short(account, 4) : 'Connect MetaMask'}</Action></> : <><span className="clock"><Icon name="clock" size={15}/><span>Sandbox clock</span><b>{hhmm(state.now)} UTC</b></span><Action className="reset" icon="reset" disabled={busy} onClick={reset}>Reset</Action></>}</div></div></div>
+    <main className="shell main-content" aria-busy={busy}>
+      {notice && <div className="notice-row"><Flash notice={notice}/><button type="button" className="text-btn" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button></div>}
+      {broadcast && live && <div className="tx-link"><a target="_blank" rel="noreferrer" href={`${C.explorerBaseUrl}/tx/${broadcast}`}>View transaction {short(broadcast)} <Icon name="external" size={13}/></a></div>}
+      {live && view !== 'Security' && rpcError && <div className="live-banner" role="status"><Icon name="warning"/><div><strong>Testnet RPC unavailable</strong><p>{data ? 'Last successful snapshot shown. ' : 'Live data is not yet available. '}{rpcError}</p></div><Action icon="reset" disabled={syncing} onClick={() => refresh()}>Retry RPC</Action></div>}
+      {view === 'Swap' ? <SwapView key={`${live}-${selectedId ?? 'draft'}`} {...props}/> : view === 'Inspector' ? <InspectorView {...props}/> : view === 'Solvers' ? <SolversView {...props}/> : view === 'Compliance' ? <ComplianceView {...props}/> : <SecurityView data={data} error={rpcError} refresh={() => refresh()} syncing={syncing}/>}
+    </main>
+    <footer className="shell footer"><div><BrandMark size={23}/> <strong>ShadeZEC</strong><span> / </span> BNB Chain Privacy Hackathon</div><div><span>Shielded Labs × NoirWallet track</span><a target="_blank" rel="noreferrer" href={`${C.explorerBaseUrl}/address/${C.vaultAddress}`}>Testnet Vault <Icon name="external" size={13}/></a></div></footer>
+  </div>;
 }

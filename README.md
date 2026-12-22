@@ -1,91 +1,69 @@
-# ShadeZEC — Shielded ZEC ↔ BNB Atomic Swap Vault
+# ShadeZEC v2
 
-**BNB Chain Privacy Hackathon · Shielded Labs × NoirWallet track · Bringing ZEC to BNB Chain**
+**A wallet-free private-liquidity simulator and live BNB Smart Chain Testnet vault console.** Built for the BNB Chain Privacy Hackathon, Shielded Labs × NoirWallet track: *Bringing ZEC to BNB Chain*.
 
-ShadeZEC is a browser-only prototype that shows how a shielded ZEC payment and tBNB escrow could be linked through a shared SHA-256 hashlock. The console computes real hashes and ABI-encodes example calls, but the wallet, escrow, clock, and settlement are simulated. **Do not enter wallet secrets, generate secrets here for a live swap, or send funds to a demo address.**
+Moving value out of shielded Zcash onto a public chain requires coordinating two settlement legs without disclosing the full payment intent. ShadeZEC demonstrates an architecture where the BNB vault holds native escrow behind a SHA-256 hashlock, a solver can put collateral at risk, and an auditor can verify a deliberately disclosed receipt against an opaque public commitment. The vault executes the BNB leg only. **This is a testnet prototype, not a deployed two-chain bridge.**
 
-## Problem & motivation
+## Run and judge locally
 
-The goal is to let two parties exchange ZEC and BNB without wrapping ZEC or publishing the raw details of a shielded note on BNB Chain. A hash-time-locked contract (HTLC) shows how a common condition can connect the two legs: revealing the secret to claim one leg gives the other party the secret to claim the other. Both parties still need to verify that the opposite leg is funded and spendable under the agreed conditions. The current demo exercises only the **BNB-side state machine**; it does not establish cross-chain atomicity.
-
-## Run the demo locally
-
-```bash
+```sh
 cd app
 npm ci
 npm run dev
-# Open the URL printed by Vite, under /shade-zec/.
 ```
 
-```bash
-npm test       # Node tests: hashing, ABI, settlement and replay rejection
-npm run build # Static output: dist/ inside app/
-npm run preview
-```
+Open `http://localhost:5173/shade-zec/`. Use HTTPS or localhost for browser Web Crypto. The app uses React 18, Vite 6, modular source files, local CSS, and one lightweight QR encoder. No wallet, accounts, extensions or external UI assets are needed in Sandbox mode. The Vite deployment base is `/shade-zec/`.
 
-Use HTTPS or localhost so Web Crypto is available. To exercise both outcomes:
+1. **Swap → Run Happy Path** to open escrow, lock 10% solver collateral, commit a mock Zcash note, reveal a real SHA-256 preimage, pay the demo recipient and release collateral. An audit receipt is generated. Try Bad Preimage, Solver Timeout, and Nullifier Replay; they exercise mismatch, deadline/slashing, and replay rejection respectively. Use the manual controls for individual open, claim, advance, and refund steps. The clock advances on command and resets with the sandbox.
+2. **Inspector** compares public BSC fields against local, simulated NoirWallet data. Inspect the canonical ABI selectors and encoded calldata, test raw 32-byte preimages, or replay the two simulated block feeds. The ZIP-321 QR and URI use a published Orchard test-vector receiver; **do not fund it**.
+3. **Solvers** shows quotes, locks, settled volume and slashing. Register a demo solver, top up, and withdraw free collateral. Choose it from the quote selector, open an order, then try withdrawing the full deposit before and after relaying. In Live mode the registry covers known addresses (genesis, connected account, loaded orders and manual lookups), not a full historical index. The orderbook reads the latest 16 records plus loaded IDs.
+4. **Compliance** generates a JSON receipt from a locally prepared, claimed swap. Load it in the verifier and compare a successful verification with the tampered-amount scenario. Receipts can be copied or downloaded. Sandbox receipts belong to that sandbox session and cannot be verified after reset. For a live receipt, the verifier also calls `verifyAuditReceipt` on-chain.
+5. **Security** reads `nextSwapId`, `totalEscrowedBalance`, and `totalSolverBonds` directly from the testnet RPC and links to deployment evidence. Unavailable reads are marked, not replaced with simulated figures. The page also summarizes the Solidity tests and Lean model.
 
-1. Generate a demo note commitment and HTLC material, then open the swap. Inspect the `open` calldata and separate `msg.value`.
-2. Reveal the preimage and change a hex digit. The live check should fail and the claim should be rejected. Restore the original and claim to see the demo payout and disclosed preimage.
-3. Select **New swap**, generate fresh material, and open another escrow. Select **Advance to expiry** and then **Refund swap**. Notice that claim is no longer available.
+## Live BSC Testnet (97)
 
-## NoirWallet adapter & privacy boundary
+Click **Live BSC 97**. MetaMask will request account access and switch/add chain `0x61`. RPC reads do not require a connected wallet. To sign, use a funded testnet account and a **different BNB recipient address you control**. The UI never generates an arbitrary recipient for funded transactions. The ZEC amount, rate, memo, note and receipt token remain demonstrations even in Live mode. No action initiates a Zcash payment.
 
-| Data                                                        | Where it appears in this demo                                  | Intended BNB visibility  |
-| ----------------------------------------------------------- | -------------------------------------------------------------- | ------------------------ |
-| Shielded ZEC amount, optional memo, mock `u1demo-…` address | In-memory browser state only; never sent to a wallet or RPC    | Not present in calldata  |
-| Random commitment salt                                      | Local to note generation                                       | Not sent                 |
-| `zecNoteCommitment`                                         | SHA-256 of domain-separated demo note data, including the salt | Public at open           |
-| Hashlock, counterparty, expiry, tBNB amount                 | Demo escrow, in calldata or `msg.value`                        | Public at open           |
-| Preimage, replay nullifier                                  | Local generation; disclosed by simulated claim                 | Public in claim calldata |
+The UI supports live `openSwap`, `claimSwap`, `refundSwap`, `registerSolver`, `topUpSolverBond` and `withdrawSolverBond`. The open flow reads the actual swap ID from the confirmed `SwapOpened` event. Keep the tab open if relying on local secrets: they are in memory and lost on reload. For an existing order, load its ID in **Solvers**, then use the Swap timeline’s manual bytes32 preimage and nullifier fields. Do not share an unrevealed preimage unless you intend the recipient to be paid; anyone can relay it before expiry. Anyone can also trigger an expired refund, but payment goes only to the stored maker.
 
-The **NoirWallet Zcash Wallet Adapter** is a stub. `u1demo-…` is deliberately not a valid Unified Address. The demo digest is neither an Orchard note commitment nor evidence of a valid or funded shielded note; the random replay marker is not a Zcash note nullifier. No inputs are persisted or sent to a chain; values reset when the page reloads. Google Fonts loads static font assets if available; it does not receive the form inputs. On a real chain, keep the preimage secret until the appropriate transaction is ready: publishing claim calldata can disclose it even if the call reverts. Public timing and counterparties may also allow activity to be correlated.
+| BSC Testnet deployment | Value |
+| --- | --- |
+| Chain ID | `97` (`0x61`) |
+| RPC | `https://data-seed-prebsc-1-s1.bnbchain.org:8545` |
+| Explorer | `https://testnet.bscscan.com` |
+| Vault V2 | [0xd0bE5D6d19A66b0d7594E6aF6FFE6AeBF921AD0F](https://testnet.bscscan.com/address/0xd0bE5D6d19A66b0d7594E6aF6FFE6AeBF921AD0F) |
+| Deploy TX | [0x33bba44d8ff3c397b7042ba4b2b8a7d3991438ef257056fafd958019dc31d5be](https://testnet.bscscan.com/tx/0x33bba44d8ff3c397b7042ba4b2b8a7d3991438ef257056fafd958019dc31d5be) |
+| `registerSolver` TX | [0x2f91974bc84f7740d27d07b9fc770c7b4d84528f5097a49f387e90d654be3098](https://testnet.bscscan.com/tx/0x2f91974bc84f7740d27d07b9fc770c7b4d84528f5097a49f387e90d654be3098) |
+| `openSwap` TX | [0x5a95b2196b8dfba9a929979f56708bf2e7c0bea5cc86e0f553620419f4ea0d63](https://testnet.bscscan.com/tx/0x5a95b2196b8dfba9a929979f56708bf2e7c0bea5cc86e0f553620419f4ea0d63) |
+| Genesis solver | `0xE25D3ed9f271c42543B53dd4C6748eC910033caE` |
+| Demo payout | `0xA29a1e430412D7C6D908121d999De16c43D1b60b` |
 
-## SHA-256 HTLC architecture
+## Architecture and settlement rules
 
-`ShadeZECVault.sol` is the BNB-side vault. It uses Solidity `sha256` (EVM precompile `0x02`), checks-effects-interactions (CEI), and a custom `nonReentrant` guard around claim and refund transfers. The simulator computes `SHA-256` over **raw bytes** using Web Crypto and separates the calldata selector/arguments from the payable value.
+| Layer | Responsibility |
+| --- | --- |
+| `app/src/swap.js` | Integer quotes, Web Crypto SHA-256, domain-separated note and receipt commitments, ZIP-321 payload, ABI encoding, immutable sandbox transitions |
+| `app/src/live.js` | Block-tagged testnet reads, vault tuple decoding, MetaMask chain switching/signing, receipt tracking |
+| `contracts/src/ShadeZECVault.sol` | Native tBNB escrow, optional solver bond, claim/refund deadline, exact nullifier replay registry |
+| `formal/ShadeZECProof.lean` | Abstract model of committed escrow and collateral transitions |
 
-| State change    | Demo ABI                                                                                       | Condition and effect                                                                                                                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Draft → Open    | `openSwap(bytes32 hashlock, bytes32 zecNoteCommitment, uint64 timelock, address counterparty)` | Demo maker locks positive tBNB; timelock is an absolute Unix timestamp in seconds.                                                                                                                    |
-| Open → Claimed  | `claimSwap(uint256 swapId, bytes32 preimage, bytes32 nullifier)`                               | Anyone can submit a claim strictly before expiry if the preimage matches and the nonzero nullifier is unused. Only the stored counterparty is paid. Escrow is released and the preimage is disclosed. |
-| Open → Refunded | `refundSwap(uint256 swapId)`                                                                   | Anyone can trigger a refund at or after expiry; only the stored maker is paid. No secret is revealed.                                                                                                 |
+`openSwap(bytes32,bytes32,bytes32,uint64,address,address)` escrows principal. A zero solver address selects P2P; otherwise the active solver is locked for 10% of principal, rounded down with a 1 wei minimum. `claimSwap` requires a matching SHA-256 preimage and an unused nonzero nullifier **before** the deadline. It pays principal to the stored recipient and releases the solver lock. At or after the deadline, `refundSwap` pays the maker the principal plus any slashed collateral. The `feeBps` registry value is an advertised quote; **the vault does not charge or distribute a fee**.
 
-Claim and refund are mutually exclusive. Demo swap IDs start at zero, as in the contract, but are local to the page; the demo also keeps its replay registry in memory for the session, whereas the contract stores used nullifiers across swaps. The previews encode the checked-in vault ABI; only a deployed instance can supply actual swap IDs and block timestamps. A real two-leg swap additionally needs compatible Zcash-side claim/refund functionality, strictly ordered expiries with enough safety margin for both chains' confirmations, and verification of the opposing leg before revealing a secret. Nothing here implements an Orchard redemption transaction.
+## Verification
 
-## Foundry unit & fuzz verification
-
-The contract CI job runs this when `contracts/` contains a Foundry project:
-
-```bash
+```sh
+(cd app && npm test && npm run build)
 forge test --root contracts
+(cd formal && lean ShadeZECProof.lean)
 ```
 
-The suite covers opening funded escrow, wrong preimages, nullifier reuse, claim/refund exclusivity, the exact expiry boundary, reentrancy, failed-transfer rollback, and accounting under fuzzed inputs.
+- **Node:** 16 passing tests, including six-argument ABI encoding, dynamic solver metadata, SHA-256 vectors, bond accounting, exact timelock boundary, replay and tamper detection, RPC decoding and a mocked wallet round trip.
+- **Foundry:** 29/29 passing, including 256 runs per fuzz test. Covers CEI, the custom reentrancy guard, payout rollback, solver slashing and multi-swap accounting.
+- **Lean 4.30.0:** 8/8 named properties checked, zero `sorry`: `atomic_exclusivity`, `timelock_refund_safety`, `preimage_hashlock_soundness`, `escrow_balance_conservation`, `nullifier_uniqueness`, `swap_terminal_stability`, `solver_bond_conservation`, `solver_slashing_safety`.
 
-## Lean 4 formal verification
+## Privacy and safety boundaries
 
-[`formal/ShadeZECProof.lean`](formal/ShadeZECProof.lean) checks six main results with **zero `sorry` placeholders**: claim/refund exclusivity, refund timing, preimage matching, escrow conservation, nullifier uniqueness, and stability of terminal states. CI compiles the file with warnings treated as errors; if a Lake project is present, it runs `lake build` and checks the proof with `lake env lean`. It uses a repository-provided `lean-toolchain` when available, otherwise Lean `v4.30.0`.
-
-```bash
-# From the repository root for a standalone proof file with no toolchain pin:
-lean +leanprover/lean4:v4.30.0 -DwarningAsError=true formal/ShadeZECProof.lean
-```
-
-These results describe the Lean model with an abstract hash function. They do not prove correspondence with Solidity bytecode, the behavior of SHA-256, or the Zcash leg.
-
-## BSC Testnet deployment & live demo
-
-| Item                    | Value                                                      |
-| ----------------------- | ---------------------------------------------------------- |
-| Network                 | BNB Smart Chain Testnet, chain ID `97`                     |
-| RPC (config only)       | `https://data-seed-prebsc-1-s1.bnbchain.org:8545`          |
-| Explorer                | `https://testnet.bscscan.com`                              |
-| Vault contract          | `TBD — add verified BSC Testnet contract address`          |
-| Deployment transaction  | `TBD — add BSC Testnet transaction hash`                   |
-| Sample swap transaction | `TBD — add BSC Testnet transaction hash`                   |
-| Hosted console          | `https://<owner>.github.io/shade-zec/` (replace `<owner>`) |
-
-Populate `vaultAddress`, `deployTxHash`, and `sampleSwapTxHash` in [`app/src/config.js`](app/src/config.js) and set `isDeployed: true` after verifying the network, address, and receipts. This enables explorer links; it does **not** enable live wallet or contract calls.
-
-For a GitHub project named `shade-zec`, select **Settings → Pages → Source → GitHub Actions**. Push to `main` or dispatch the Pages workflow on `main`. It builds the static frontend with Node 20, then publishes `app/dist` under `/shade-zec/`. A project with a different Pages path must update the Vite base before deploying.
+- **No production funds.** The contract cannot verify Zcash settlement and cannot guarantee atomic settlement across both chains by itself. A production coordinator would need a real Zcash wallet/settlement integration, aligned deadlines and confirmation policies. The Lean proofs cover the abstract model, not Solidity bytecode, SHA-256 security, or external chain behavior.
+- **BSC is public.** The maker and recipient addresses, solver, tBNB value, deadlines and commitments are visible. Claim calldata reveals the preimage and nullifier. The nullifier registry blocks exact reuse, not forgery of an Orchard nullifier. The sandbox’s randomly generated recipient is an address-shaped placeholder with no spendable key; fresh addresses do not prevent graph-based correlation. Known quote terms can make the ZEC amount inferable.
+- **Disclosure is not attestation.** The receipt verifies that the disclosed fields match commitments supplied to the vault. It does not prove an Orchard payment, authenticate an identity, or carry a real NoirWallet viewing key. Share it only with the intended auditor.
+- **Solver consent is not enforced.** The vault lets any other maker assign an active solver with sufficient free bond. Require per-swap authorization before exposing collateral to untrusted makers. A recipient or maker that rejects native BNB can prevent its payout; the corresponding transaction rolls back.
