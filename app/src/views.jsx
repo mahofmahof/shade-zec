@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import JudgeDemo from './JudgeDemo.jsx';
 import { Action, Badge, Circuit, Coin, Copy, Icon, Panel, QR, idLabel, short, stamp } from './ui.jsx';
 import { ABI, RATE, ZERO_ADDRESS, bondFor, claimCalldata, freeBond, hashPreimage, openCalldata, paymentUri, quote, refundCalldata, units } from './swap.js';
 import { MEMO_LIMIT, memoBytes, NOIR_MAINNET } from './noirAdapter.js';
@@ -37,6 +38,7 @@ export function SwapView(p) {
   const step = active?.status === 'claimed' ? 4 : active ? 2 : 0;
   return <>
     <section className="hero"><Circuit/><div className="hero-content"><div className="eyebrow"><span className="tiny-dot"/> SHADEZEC PROTOCOL <span className="eyebrow-rule"/> BNB CHAIN PRIVACY TRACK</div><h1>Private liquidity.<br/><span>Verifiable settlement.</span></h1><p>Swap shielded ZEC and BNB with bonded solvers, hash-locked escrow, and selective disclosure.</p><div className="hero-tags"><Badge tone="success" dot>{live ? 'BSC TESTNET 97' : 'SANDBOX READY'}</Badge><span><Icon name="lock" size={13}/> Non-custodial escrow</span></div></div></section>
+    {!live && <JudgeDemo/>}
     {!live ? <section className="scenarios" aria-label="One-click scenarios"><div className="section-label"><h2><Icon name="bolt" size={15}/> ONE-CLICK SCENARIOS</h2><span>Run a complete protocol flow — no wallet required</span></div><div className="scenario-grid">{presets.map(([key, icon, title, sub, tone]) => <button key={key} className={`scenario ${tone}`} title={{ happy: 'Run Happy Path', bad: 'Simulate Bad Preimage', timeout: 'Simulate Solver Timeout & Slash', replay: 'Simulate Nullifier Replay' }[key]} disabled={busy} onClick={() => runScenario(key)}><span className="scenario-icon"><Icon name={icon} size={18}/></span><span className="scenario-desc"><strong>{title}</strong><small>{sub}</small></span><Icon name="chevron" className="scenario-arrow" size={15}/></button>)}</div></section> : <div className="live-banner"><Icon name="warning" size={19}/><div><strong>Testnet only · BNB leg executes on-chain</strong><p>Escrow does not verify or initiate Zcash payments. Quotes and note data are demonstrations. Never fund the demo QR.</p></div>{!account && <Action icon="wallet" onClick={connect} disabled={busy}>Connect wallet</Action>}</div>}
     <div className="main-grid">
       <Panel title="Private Swap" icon="swap" hint="Configure a shielded liquidity order" action={<Badge tone="gold">{live ? 'BSC 97' : 'SANDBOX'}</Badge>}>

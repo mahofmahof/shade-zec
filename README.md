@@ -4,6 +4,12 @@
 
 Moving value out of shielded Zcash onto a public chain requires coordinating two settlement legs without disclosing the full payment intent. ShadeZEC demonstrates an architecture where the BNB vault holds native escrow behind a SHA-256 hashlock, a solver can put collateral at risk, and an auditor can verify a deliberately disclosed receipt against an opaque public commitment. The vault executes the BNB leg only. **The BSC vault is a testnet prototype, not a deployed two-chain bridge. The optional NoirWallet extension path can spend real ZEC on mainnet.**
 
+## Judge Guide (60 seconds)
+
+- **0–15 seconds:** In **Swap → Sandbox**, click **Run 15s Judge Demo**. The walkthrough contrasts a public transfer with a mock Zcash commitment, opens escrow, locks 10% solver collateral, reveals a SHA-256 preimage, and releases the payout and bond. The final step verifies a selective audit receipt, rejects a changed amount, and blocks a reused nullifier. No wallet or funds are involved; you can pause or step through manually.
+- **15–40 seconds:** Click **Run Happy Path**, then open **Compliance** to inspect the receipt or try the tampered-amount scenario. The guided demo is isolated and leaves your main Sandbox unchanged.
+- **40–60 seconds:** Open **Security** for the BSC Testnet 97 deployment evidence and the Solidity and Lean verification summaries. The deployed vault covers the BNB leg only; this is not a deployed two-chain bridge.
+
 ## Run and judge locally
 
 ```sh
@@ -66,15 +72,28 @@ The UI supports live `openSwap`, `claimSwap`, `refundSwap`, `registerSolver`, `t
 
 `openSwap(bytes32,bytes32,bytes32,uint64,address,address)` escrows principal. A zero solver address selects P2P; otherwise the active solver is locked for 10% of principal, rounded down with a 1 wei minimum. `claimSwap` requires a matching SHA-256 preimage and an unused nonzero nullifier **before** the deadline. It pays principal to the stored recipient and releases the solver lock. At or after the deadline, `refundSwap` pays the maker the principal plus any slashed collateral. The `feeBps` registry value is an advertised quote; **the vault does not charge or distribute a fee**.
 
+## `@shadezec/sdk`
+
+The [Node 22 SDK](sdk/README.md) has no runtime dependencies. It provides exact demo quotes, hashlock and nullifier helpers, memo checks, and offline receipt verification against a trusted claimed-swap record.
+
+```ts
+import { quote, CHAIN_ID, SHADEZEC_VAULT_V2, isValidMemo } from '@shadezec/sdk';
+
+const { valueWei, solverBondWei } = quote('1'); // 1.28 tBNB escrow, 0.128 tBNB bond
+console.log(CHAIN_ID, SHADEZEC_VAULT_V2, valueWei, solverBondWei);
+console.log(isValidMemo('Selective disclosure')); // true
+```
+
 ## Verification
 
 ```sh
 (cd app && npm test && npm run build)
+(cd sdk && npm ci && npm run build && node --test)
 forge test --root contracts
 (cd formal && lean ShadeZECProof.lean)
 ```
 
-- **Node:** 21 passing tests, including vault ABI and settlement behavior, BSC RPC decoding and mocked wallet calls, plus the official Noir adapter with an injected mock provider and Sandbox. The Noir tests verify derived signing, shielded funding, exactly 512 UTF-8 memo bytes and oversized memo rejection. No funded extension transaction is needed for the tests.
+- **Node:** 23 passing app tests and 7 SDK tests. The app tests cover the guided demo and include checks for vault ABI and settlement behavior, BSC RPC decoding and mocked wallet calls, plus the official Noir adapter with an injected mock provider and Sandbox. The Noir tests verify derived signing, shielded funding, exactly 512 UTF-8 memo bytes and oversized memo rejection. No funded extension transaction is needed for the tests.
 - **Foundry:** 29/29 passing, including 256 runs per fuzz test. Covers CEI, the custom reentrancy guard, payout rollback, solver slashing and multi-swap accounting.
 - **Lean 4.30.0:** 8/8 named properties checked, zero `sorry`: `atomic_exclusivity`, `timelock_refund_safety`, `preimage_hashlock_soundness`, `escrow_balance_conservation`, `nullifier_uniqueness`, `swap_terminal_stability`, `solver_bond_conservation`, `solver_slashing_safety`.
 

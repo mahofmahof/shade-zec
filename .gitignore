@@ -1,6 +1,7 @@
 # Frontend and local secrets
 node_modules/
 app/dist/
+sdk/dist/
 app/.vite/
 coverage/
 *.log
